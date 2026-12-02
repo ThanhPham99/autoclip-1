@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 
 from colab import sqlite_drive_sync
 
@@ -54,3 +55,9 @@ def test_colab_notebook_and_scripts_are_valid():
     assert 'sqlite_drive_sync.py' in code_sources
     assert 'github.com/ThanhPham99/autoclip-1.git' in code_sources
     assert 'NGROK_AUTHTOKEN = ""' in code_sources  # Never hardcode secrets or tokens
+    assert 'shutil.which("nvidia-smi")' in code_sources  # Must not crash on CPU runtimes
+
+    for script_name in ('setup_colab.sh', 'start_colab.sh'):
+        script_path = ROOT / 'colab' / script_name
+        assert script_path.is_file()
+        subprocess.run(['bash', '-n', str(script_path)], check=True)

@@ -128,21 +128,30 @@ if [ "$ENABLE_APPLIO_RVC" = "1" ]; then
   done
 
   if [ ! -x "$APPLIO_VENV/bin/python" ]; then
-    echo "[setup] Creating isolated venv for Applio RVC v2 at $APPLIO_VENV..."
-    python3 -m venv "$APPLIO_VENV"
+    echo "[setup] Creating isolated Python 3.12 venv for Applio RVC v2 at $APPLIO_VENV..."
+    if ! command -v uv >/dev/null 2>&1; then
+      python3 -m pip install -q uv || true
+    fi
+    if command -v uv >/dev/null 2>&1; then
+      uv venv --python 3.12 --seed "$APPLIO_VENV" || python3 -m venv "$APPLIO_VENV"
+    else
+      python3 -m venv "$APPLIO_VENV"
+    fi
   fi
 
   if ! "$APPLIO_VENV/bin/python" -c "import torch, fastapi, uvicorn" >/dev/null 2>&1; then
     "$APPLIO_VENV/bin/pip" install -q --upgrade pip
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
       echo "[setup] GPU detected; installing PyTorch CUDA for Applio..."
-      "$APPLIO_VENV/bin/pip" install -q --index-url https://download.pytorch.org/whl/cu124 torch==2.6.0 torchaudio==2.6.0 \
-        || "$APPLIO_VENV/bin/pip" install -q --index-url https://download.pytorch.org/whl/cu121 torch torchaudio
+      "$APPLIO_VENV/bin/pip" install -q --index-url https://download.pytorch.org/whl/cu126 torch torchaudio \
+        || "$APPLIO_VENV/bin/pip" install -q --index-url https://download.pytorch.org/whl/cu124 torch torchaudio \
+        || "$APPLIO_VENV/bin/pip" install -q torch torchaudio
     else
       echo "[setup] No GPU detected; installing PyTorch CPU for Applio..."
-      "$APPLIO_VENV/bin/pip" install -q --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 torchaudio==2.6.0
+      "$APPLIO_VENV/bin/pip" install -q --index-url https://download.pytorch.org/whl/cpu torch torchaudio \
+        || "$APPLIO_VENV/bin/pip" install -q torch torchaudio
     fi
-    grep -vE '^(torch|torchaudio)==' "$APPLIO_DIR/requirements-engine.txt" > /tmp/applio-req-notorch.txt
+    grep -vE '^(torch|torchaudio)([=<>!~].*)?$' "$APPLIO_DIR/requirements-engine.txt" > /tmp/applio-req-notorch.txt
     "$APPLIO_VENV/bin/pip" install -q -r /tmp/applio-req-notorch.txt python-multipart fastapi uvicorn
     rm -f /tmp/applio-req-notorch.txt
   fi
