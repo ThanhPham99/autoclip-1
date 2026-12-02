@@ -90,7 +90,7 @@ PROVIDER_VALIDATION_FIELDS: frozenset[str] = frozenset({
 # HuggingFace-style ``org/name`` is allowed; ``api.openai.com/v1`` is not.
 MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,63}$")
 _HOST_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?$")
-_LOCAL_HOSTS = frozenset({"localhost", "0.0.0.0", "host.docker.internal", "::1"})
+_LOCAL_HOSTS = frozenset({"localhost", "0.0.0.0", "host.docker.internal", "ollama", "autoclip-ollama", "::1"})
 _SECRET_MARKERS = ("sk-", "aiza", "aq.", "xai-", "api_key", "apikey", "authorization", "bearer ", "token=")
 _URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 # Consume the complete quoted value (including spaces and escaped quotes), or

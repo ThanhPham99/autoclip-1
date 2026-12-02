@@ -29,6 +29,7 @@ services:
       - "3000:8000"  # 前端界面和 /api 共用后端监听端口
     volumes:
       - ./data:/app/data
+      - sensevoice_data:/app/data/sensevoice
       - ./logs:/app/logs
       - ./uploads:/app/uploads
     environment:
@@ -52,6 +53,8 @@ services:
       - AUTOCLIP_ALLOWED_ORIGINS=${AUTOCLIP_ALLOWED_ORIGINS:-}
       - UPLOAD_POST_USER=${UPLOAD_POST_USER:-}
       - AUTOCLIP_YT_SUBTITLE_LANGS=${AUTOCLIP_YT_SUBTITLE_LANGS:-}
+      - APPLIO_API_URL=${APPLIO_API_URL:-http://applio:6969}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
     depends_on:
       redis:
         condition: service_healthy
@@ -72,6 +75,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/app/data
+      - sensevoice_data:/app/data/sensevoice
       - ./logs:/app/logs
       - ./uploads:/app/uploads
     environment:
@@ -93,6 +97,8 @@ services:
       - UPLOAD_POST_API_KEY=${UPLOAD_POST_API_KEY:-}
       - UPLOAD_POST_USER=${UPLOAD_POST_USER:-}
       - AUTOCLIP_YT_SUBTITLE_LANGS=${AUTOCLIP_YT_SUBTITLE_LANGS:-}
+      - APPLIO_API_URL=${APPLIO_API_URL:-http://applio:6969}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434/v1}
     # 任务通过 celery_app.task_routes 被路由到专用队列；不带 -Q 的 worker 只消费默认的
     # `celery` 队列，流水线任务会一直堆在 `processing` 里没人执行，项目永远卡在处理中。
     command: celery -A backend.core.celery_app worker --loglevel=info --concurrency=2 -Q celery,processing,video,notification,upload
@@ -115,6 +121,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./data:/app/data
+      - sensevoice_data:/app/data/sensevoice
       - ./logs:/app/logs
     environment:
       - REDIS_URL=redis://redis:6379/0
@@ -154,8 +161,54 @@ services:
       celery-worker:
         condition: service_started
 
+  # RVC v2 (Applio) 语音转换服务（可选，使用 --profile rvc 启动）
+  applio:
+    profiles: ["rvc"]
+    build:
+      context: ./docker/applio
+      dockerfile: Dockerfile
+    image: autoclip-applio:local
+    container_name: autoclip-applio
+    restart: unless-stopped
+    ports:
+      - "6969:6969"
+    volumes:
+      - ./data/rvc_models:/app/rvc_models
+      - ./data/applio_assets:/app/Applio/rvc/models
+    environment:
+      - RVC_MODELS_DIR=/app/rvc_models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6969/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # Ollama 本地大模型服务（可选，使用 --profile ollama 启动）
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    container_name: autoclip-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ./data/ollama:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0:11434
+      - OLLAMA_CONTEXT_LENGTH=${OLLAMA_CONTEXT_LENGTH:-16384}
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-10m}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
 volumes:
   redis_data:
+    driver: local
+  sensevoice_data:
     driver: local
 
 networks:

@@ -68,4 +68,7 @@ api_router.include_router(example_project_router, tags=["example-project"])
 from .diagnostics import router as diagnostics_router
 api_router.include_router(diagnostics_router, tags=["diagnostics"])
 
+from .voice_dubbing import router as voice_dubbing_router
+api_router.include_router(voice_dubbing_router, prefix="/voice-dubbing", tags=["voice-dubbing"])
+
 __all__ = ["api_router"]

@@ -3,7 +3,7 @@ import { t } from '../i18n'
 import axios, { type AxiosRequestConfig } from 'axios'
 import { Project, Clip, Collection } from '../store/useProjectStore'
 import { errorHandler } from '../utils/errorHandler'
-import { apiConfigManager } from '../utils/apiConfig'
+import { apiConfigManager, buildApiUrl } from '../utils/apiConfig'
 import { observeOperation, observeDownload, observeMediaResponse } from '../analytics/operations'
 import { workflow } from '../analytics/observer'
 import { captureBusinessEvent } from '../analytics/posthog'
@@ -918,6 +918,136 @@ export const speechApi = {
   /** E3: where Whisper models download from. auto probes huggingface.co and switches to hf-mirror when blocked. */
   getModelSource: (): Promise<{ source: WhisperModelSource; effective: WhisperModelSource }> => api.get('/whisper/model-source'),
   setModelSource: (source: WhisperModelSource): Promise<{ source: WhisperModelSource }> => api.put('/whisper/model-source', { source }),
+}
+
+export interface RvcConfig {
+  enabled: boolean
+  applio_url: string
+  model_name: string
+  index_name: string
+  pitch: number
+  f0_method: 'rmvpe' | 'fcpe' | 'pm' | 'harvest' | 'crepe'
+  index_rate: number
+  rms_mix_rate: number
+  protect: number
+  filter_radius: number
+  timeout_sec: number
+}
+
+export interface VoiceDubbingSettings {
+  enabled: boolean
+  target_language: 'vi' | 'en' | 'zh' | 'ja' | 'ko' | 'es' | 'fr' | 'de' | 'th'
+  edge_voice: string
+  edge_rate: string
+  edge_pitch: string
+  edge_volume: string
+  original_audio_mode: 'duck' | 'mute'
+  original_audio_gain_db: number
+  dubbing_gain_db: number
+  max_speedup: number
+  rvc: RvcConfig
+}
+
+export interface EdgeVoiceItem {
+  id: string
+  name: string
+  language: string
+  locale: string
+  gender: string
+}
+
+export interface DubbingLanguageItem {
+  code: string
+  label: string
+  english_name: string
+}
+
+export interface RvcModelItem {
+  name: string
+  model_path: string
+  index_path: string
+  size_mb: number
+  source?: string
+}
+
+export interface ApplioHealth {
+  ok: boolean
+  url: string
+  engine: string
+  device: string
+  models_count: number
+  applio_ready?: boolean
+  error: string
+}
+
+export const voiceDubbingApi = {
+  getSettings: (): Promise<VoiceDubbingSettings> => api.get('/voice-dubbing/settings'),
+  saveSettings: (settings: VoiceDubbingSettings): Promise<VoiceDubbingSettings> =>
+    api.put('/voice-dubbing/settings', settings),
+  listVoices: (language?: string, live = false): Promise<{ languages: DubbingLanguageItem[]; voices: EdgeVoiceItem[] }> =>
+    api.get('/voice-dubbing/voices', { params: { ...(language ? { language } : {}), live } }),
+  listRvcModels: (applioUrl?: string): Promise<{ models: RvcModelItem[]; models_dir: string }> =>
+    api.get('/voice-dubbing/rvc/models', { params: applioUrl ? { applio_url: applioUrl } : undefined }),
+  uploadRvcModel: (modelFile: File, indexFile?: File | null, folderName?: string): Promise<{ ok: boolean; model: RvcModelItem }> => {
+    const form = new FormData()
+    form.append('model_file', modelFile)
+    if (indexFile) form.append('index_file', indexFile)
+    if (folderName) form.append('folder_name', folderName)
+    return api.post('/voice-dubbing/rvc/models/upload', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+    })
+  },
+  deleteRvcModel: (modelPath: string): Promise<{ ok: boolean; deleted: boolean; model_path: string; name: string }> =>
+    api.delete('/voice-dubbing/rvc/models', { params: { model_path: modelPath } }),
+  testApplio: (applioUrl?: string): Promise<ApplioHealth> =>
+    api.post('/voice-dubbing/rvc/test', applioUrl ? { applio_url: applioUrl } : {}),
+  previewVoice: async (body: {
+    text?: string
+    target_language: string
+    edge_voice: string
+    edge_rate: string
+    edge_pitch: string
+    rvc_enabled: boolean
+    applio_url?: string
+    rvc_model?: string
+    rvc_index?: string
+    rvc_pitch?: number
+    rvc_f0_method?: string
+    rvc_index_rate?: number
+    rvc_rms_mix_rate?: number
+    rvc_protect?: number
+  }): Promise<{ blob: Blob; provider: string; warning: string }> => {
+    const controller = new AbortController()
+    const timer = typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), 120000)
+      : setTimeout(() => controller.abort(), 120000)
+    try {
+      const resp = await fetch(buildApiUrl('/voice-dubbing/preview'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      })
+      if (!resp.ok) {
+        let detail = ''
+        try {
+          const payload = await resp.json() as { detail?: unknown }
+          if (typeof payload?.detail === 'string') detail = payload.detail
+        } catch { /* ignore non-json errors */ }
+        throw new Error(detail || `HTTP ${resp.status}`)
+      }
+      const provider = resp.headers.get('X-Dubbing-Provider') || (body.rvc_enabled ? 'edge_tts+rvc' : 'edge_tts')
+      const warning = resp.headers.get('X-Dubbing-Warning') || ''
+      return {
+        blob: await resp.blob(),
+        provider,
+        warning,
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  },
 }
 
 export default api

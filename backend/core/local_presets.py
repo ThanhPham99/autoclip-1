@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -68,7 +69,10 @@ def resolve_provider(provider: Optional[str], base_url: Optional[str] = None) ->
     if not preset_key:
         return (provider or "dashscope").strip().lower(), (base_url or "").strip(), None
     preset = LOCAL_PRESETS[preset_key]
-    return "openai", (base_url or "").strip() or preset.base_url, preset_key
+    resolved_url = (base_url or "").strip()
+    if not resolved_url and preset_key == "ollama":
+        resolved_url = os.getenv("OLLAMA_BASE_URL", "").strip()
+    return "openai", resolved_url or preset.base_url, preset_key
 
 
 def is_local_model(settings: Mapping[str, Any]) -> bool:

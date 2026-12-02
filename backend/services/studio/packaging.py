@@ -62,7 +62,10 @@ def _items(value) -> list[dict]:
     # Model lists sometimes hold bare strings or come back as one object: keep only the objects.
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 LATIN = re.compile(r'[A-Za-z]')
-TITLE_LIMIT = {'zh': 12, 'en': 36, 'ja': 16}
+VIET_SPECIFIC = re.compile(r'[\u0102\u0103\u0110\u0111\u0128\u0129\u0168\u0169\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]')
+HANGUL = re.compile(r'[\uac00-\ud7af]')
+THAI = re.compile(r'[\u0e00-\u0e7f]')
+TITLE_LIMIT = {'zh': 12, 'en': 36, 'ja': 16, 'vi': 32, 'ko': 18, 'es': 36, 'fr': 36, 'de': 36, 'th': 28}
 TAG_LIMIT = 10
 MAX_TAGS = 5
 MAX_SEGMENT_LINES = 12  # translated sentences may span short ASR rows; reject only paragraph-sized lumps
@@ -139,8 +142,14 @@ def source_language(texts: list[str]) -> str:
     cjk, latin = len(CJK.findall(joined)), len(LATIN.findall(joined))
     if len(KANA.findall(joined)) >= max(5, cjk * 0.1):
         return 'ja'  # Japanese: kanji alone must not pass for Chinese
+    if len(HANGUL.findall(joined)) >= max(5, cjk * 0.2):
+        return 'ko'
+    if len(THAI.findall(joined)) >= 5:
+        return 'th'
     if cjk >= max(10, latin * 0.5):
         return 'zh'
+    if len(VIET_SPECIFIC.findall(joined)) >= 2 and cjk < max(5, latin * 0.05):
+        return 'vi'
     if latin >= 20 and cjk < latin * 0.05:
         return 'en'
     return 'other'
@@ -183,7 +192,7 @@ def _fallback_title(draft: dict[str, Any], language: str) -> list[str]:
     detected = source_language([text])
     own = detected if detected in ('zh', 'ja') else 'en'
     from backend.services.studio.caption_layout import lines_for
-    wrap = lambda t: lines_for(t, TITLE_LIMIT[own]) if own in ('zh', 'ja') else textwrap.wrap(t, width=TITLE_LIMIT[own], break_long_words=True)  # noqa: E731
+    wrap = lambda t: lines_for(t, TITLE_LIMIT.get(own, 36)) if own in ('zh', 'ja') else textwrap.wrap(t, width=TITLE_LIMIT.get(own, 36), break_long_words=True)  # noqa: E731
     # Keep whole clauses: two lines of the first clauses read better than a line cut mid-phrase.
     clauses = [c for c in re.split(r'(?<=[，。：；！？、,:;!?—])', text) if c.strip()]
     kept = ''
@@ -418,7 +427,7 @@ def build_packaging(draft: dict[str, Any], lines: list[dict[str, Any]], strategy
     if call is None:
         from backend.services.studio.intelligence import text_json as call
     payload = {'template': template, 'audience_language': audience, 'translate': translate,
-               'title_limit': TITLE_LIMIT[audience], 'title_hint': draft.get('title', ''),
+               'title_limit': TITLE_LIMIT.get(audience, 36), 'title_hint': draft.get('title', ''),
                'line_count': len(lines), 'last_line_id': len(lines) - 1,
                'protected_terms': _protected_terms(draft, lines, audience),
                'known_names': known_names[:300], 'lines': [{'id': i, 'text': l['text']} for i, l in enumerate(lines)]}
@@ -622,7 +631,7 @@ def _validated(result, lines, base, translate, burned, known_names, draft, avoid
     protected = _protected_terms(draft, lines, audience)
     if protected and any(not _term_present(term, ' '.join(titles)) for term in protected):
         titles = []  # The existing mixed title is safer than renaming its people/terms.
-    limit = TITLE_LIMIT[audience]
+    limit = TITLE_LIMIT.get(audience, 36)
     if titles and any(len(t) > limit + 2 for t in titles):
         # Models often return one long line: keep their wording when it fits two lines, breaking
         # Chinese at punctuation / natural joints and Latin at spaces, never through a word.

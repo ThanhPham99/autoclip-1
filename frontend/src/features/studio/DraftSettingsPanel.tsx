@@ -8,6 +8,7 @@ import { titlePresets, titleVersions, isArtworkStyle, titleDesignThumbnails } fr
 import { isBuiltinTemplate } from './editingStyle'
 import { resolveLocalizedCopy, useTemplateCatalog } from './templateCatalogClient'
 import PackagingSettings from './PackagingSettings'
+import VoiceDubbingPanel from './VoiceDubbingPanel'
 
 const ACCENT_DEFAULT: Record<string, string> = { comic: '#ffe52d', neon: '#ccff00', editorial: '#ff4826', pixel: '#ed327c', frosted: '#00e6dc' }
 
@@ -32,7 +33,8 @@ export interface SilenceTrimState {
  * Top to bottom: name → subtitles (whole clip) → audio → frame + speaker framing → opening title
  * (optional, folded) → text language → cover. Everything has a working default.
  */
-export default function DraftSettingsPanel({ draft, patch, templateEditable, scene, currentTime, onShot, framing, onAutoFrame, onInstallFraming, onPortrait, silenceTrim, onTrimSilences, onUndoSilenceTrim, coverControl }: {
+export default function DraftSettingsPanel({ projectId, draft, patch, templateEditable, scene, currentTime, onShot, framing, onAutoFrame, onInstallFraming, onPortrait, silenceTrim, onTrimSilences, onUndoSilenceTrim, coverControl }: {
+  projectId?: string
   draft: Draft
   templateEditable?: boolean
   patch: (changes: Partial<Draft>) => void
@@ -104,6 +106,7 @@ export default function DraftSettingsPanel({ draft, patch, templateEditable, sce
           <Row label={t("原声")} hint={t("关闭后成片静音。")}>
             <Switch size="small" checked={draft.original_audio} onChange={value => patch({ original_audio: value })} />
           </Row>
+          <VoiceDubbingPanel projectId={projectId} draft={draft} patch={patch} />
           <Row label={t("封面")}>
             {coverControl ?? t("导出时自动生成")}
           </Row>

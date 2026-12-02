@@ -23,6 +23,7 @@ import type { FramingState, SilenceTrimState } from '../DraftSettingsPanel'
 import type { SourcePreview } from '../api'
 import { patchPackagingCueText } from './virtualTimeline'
 import HookPanel from './HookPanel'
+import VoiceDubbingPanel from '../VoiceDubbingPanel'
 
 const ACCENT_DEFAULT: Record<string, string> = {
   comic: '#ffe52d',
@@ -47,6 +48,9 @@ export default function EditorInspector({
   scene,
   currentTime,
   cues,
+  cuesTranslating,
+  cuesWarning,
+  onRetryTranslate,
   onSeekSourceTime,
   onShot,
   framing,
@@ -78,6 +82,9 @@ export default function EditorInspector({
   scene?: Scene
   currentTime: number
   cues: SubtitleCue[]
+  cuesTranslating?: boolean
+  cuesWarning?: string
+  onRetryTranslate?: () => void
   onSeekSourceTime: (sourceSec: number) => void
   onShot: (sceneId: string, changes: Partial<CropPoint>, coalesceKey?: string) => void
   framing: FramingState
@@ -343,6 +350,20 @@ export default function EditorInspector({
                 label={t('studio.workbench.transcript_title')}
                 hint={pkgCues ? t('studio.workbench.transcript_edit_hint') : t('studio.workbench.transcript_jump_hint')}
               >
+                {cuesTranslating && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+                    <StatusDot tone="accent" label={t('studio.workbench.transcript_translating')} />
+                    <ProgressLine busy />
+                  </div>
+                )}
+                {!cuesTranslating && cuesWarning && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                    <span className="studio-muted studio-error" role="status">{t(cuesWarning)}</span>
+                    {onRetryTranslate && (
+                      <Btn size="sm" variant="text" onClick={onRetryTranslate}>{t('重试')}</Btn>
+                    )}
+                  </div>
+                )}
                 {displayCues.length === 0 ? (
                   <p className="studio-muted" style={{ margin: 0 }}>{t('studio.workbench.transcript_empty')}</p>
                 ) : (
@@ -504,6 +525,8 @@ export default function EditorInspector({
               <Row label={t('原声')} hint={t('关闭后成片静音。')}>
                 <Switch size="small" checked={draft.original_audio} onChange={value => patch({ original_audio: value })} />
               </Row>
+
+              <VoiceDubbingPanel projectId={projectId} draft={draft} patch={patch} />
 
               <Row label={t('封面')}>
                 {coverControl ?? t('导出时自动生成')}

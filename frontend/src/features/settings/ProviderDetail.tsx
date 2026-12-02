@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
+import { message } from 'antd'
 import type { Connection, ModelEntry } from './modelSettingsApi'
 import { t } from '../../i18n'
 import { Btn, Icon, Row, StatusDot } from '../../ui'
@@ -23,6 +24,7 @@ import ProviderQualityMarks from './providerQualityMarks'
 import { enabledModelIds } from './modelVisibility'
 import { NEUTRAL_PROVIDER_COPY, promotionAllowsUpsell, promotionBadge, promotionRegisterUrl } from './sponsorPromoState'
 import { rechargeTarget } from '../studio/failureAction'
+import LocalRecommendPull from './LocalRecommendPull'
 
 const CAP_KEY: Record<string, string> = {
   language: 'settings.providers.filter.language',
@@ -395,10 +397,38 @@ export default function ProviderDetail({
             <h4 className="ac-provider-models-title">
               {t('可用模型')}
               <span className="count">{fetched ? (persisted ? `${t('在选择器显示')} ${models.filter(x => enabledSet.has(x.id)).length} / ${models.length}` : models.length) : t('测通后获取')}</span>
-              {persisted && (persisted.api_key || persisted.has_key) && (
+              {persisted && (persisted.api_key || persisted.has_key || preset.auth === 'none') && (
                 <Btn variant="text" size="sm" disabled={!!listing} onClick={() => void m.discover(persisted, true)}>{t('刷新')}</Btn>
               )}
             </h4>
+            {preset.id === 'ollama' && (
+              <LocalRecommendPull
+                provider="ollama"
+                baseUrl={connection?.base_url || ''}
+                onDetectedUrl={detectedUrl => {
+                  if (!persisted && connection && detectedUrl && detectedUrl !== connection.base_url) {
+                    persistEdit({ base_url: detectedUrl })
+                  }
+                }}
+                onPulled={modelId => {
+                  if (persisted) {
+                    void m.discover(persisted, true)
+                    void m.testCatalogProvider(preset.id, persisted, 'quick')
+                    m.update({
+                      analysis: {
+                        connection_id: persisted.id,
+                        model: modelId,
+                        capability: settings.analysis?.capability || 'auto',
+                        model_source: 'user',
+                      },
+                    })
+                  } else {
+                    m.ensureCatalogProvider(preset.id, { ...(connection?.base_url ? { base_url: connection.base_url } : {}), default_model: modelId } as Partial<Connection>, true)
+                  }
+                  message.success(t('ollama.model_activated', { model: modelId }))
+                }}
+              />
+            )}
             {connection && busy[connection.id] && <p className="ac-note">{t('正在获取…')}</p>}
             {list?.source === 'cache' && list.warning && <p role="status" className="ac-note">{t(list.warning)}</p>}
             {connection && listErrors[connection.id] && <p className="ac-note">{t('settings.providers.models_empty')}</p>}

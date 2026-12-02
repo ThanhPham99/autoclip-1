@@ -147,6 +147,9 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
   const [playbackError, setPlaybackError] = useState(false)
   const [sourcePreview, setSourcePreview] = useState<SourcePreview>({ status: 'idle' })
   const [cues, setCues] = useState<SubtitleCue[]>([])
+  const [cuesTranslating, setCuesTranslating] = useState(false)
+  const [cuesWarning, setCuesWarning] = useState('')
+  const [subtitleRetryNonce, setSubtitleRetryNonce] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
   const [clipTime, setClipTime] = useState(0)
   const [playing, setPlaying] = useState(false)
@@ -179,16 +182,33 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
   const aspect = draft?.aspect
   const width = aspect === 'original' ? sourceSize.width : aspect === 'portrait' ? 1080 : 1920
   const height = aspect === 'original' ? sourceSize.height : aspect === 'portrait' ? 1920 : 1080
+  const draftLanguage = draft?.language
+  const hasPackagingCues = Boolean(draft?.packaging?.cues?.length)
+  const scenesKey = useMemo(
+    () => (draft?.scenes || []).map(s => `${s.start.toFixed(2)}:${s.end.toFixed(2)}`).join(','),
+    [draft?.scenes],
+  )
 
   useEffect(() => {
     if (!aspect) return
     const controller = new AbortController()
-    setCues([])
-    studioApi.subtitles(projectId, draftId, width, height, draft?.subtitle_style, controller.signal)
-      .then(v => { if (!controller.signal.aborted) setCues(v.cues) })
-      .catch(() => { if (!controller.signal.aborted) setCues([]) })
+    const translating = Boolean(draftLanguage && draftLanguage !== 'source' && !hasPackagingCues)
+    setCuesTranslating(translating)
+    setCuesWarning('')
+    studioApi.subtitles(projectId, draftId, width, height, draft?.subtitle_style, controller.signal, draftLanguage)
+      .then(v => {
+        if (controller.signal.aborted) return
+        setCues(v.cues)
+        setCuesWarning(v.warning || '')
+        setCuesTranslating(false)
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return
+        setCuesTranslating(false)
+        setCuesWarning(translating ? '部分字幕未能翻译，已保留原文' : '')
+      })
     return () => controller.abort()
-  }, [projectId, draftId, aspect, width, height, draft?.subtitle_style, draft?.revision])
+  }, [projectId, draftId, aspect, width, height, draft?.subtitle_style, draftLanguage, scenesKey, hasPackagingCues, subtitleRetryNonce])
 
   useEffect(() => {
     if (framing.status?.status !== 'installing') return
@@ -232,7 +252,7 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
       const cached = JSON.parse(localStorage.getItem(localKey) || 'null') as Draft | null
       if (cached && cached.revision === server.revision && cached.id === server.id && !draftError(cached)) {
         dispatch({ type: 'INIT', draft: { ...server, ...cached }, serverSnapshot })
-        setNotice('已恢复本机暂存的修改')
+        setNotice('已恢复本机暂存的修改，请保存后导出')
         return
       }
     } catch { /* Damaged local cache never hides the server draft. */ }
@@ -909,6 +929,9 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
             scene={scene}
             currentTime={currentTime}
             cues={cues}
+            cuesTranslating={cuesTranslating}
+            cuesWarning={cuesWarning}
+            onRetryTranslate={() => setSubtitleRetryNonce(n => n + 1)}
             onSeekSourceTime={seekSourceTime}
             onShot={setShot}
             framing={framing}
@@ -1030,6 +1053,11 @@ function Editor({ projectId, draftId }: { projectId: string; draftId: string }) 
             <Row label={t('文字语言')}>{draft.language === 'source' ? t('原语言') : languages.find(l => l.value === draft.language)?.label}</Row>
             <Row label={t('片头标题')}>{draft.hook ? t(titlePresets.find(preset => preset.value === (draft.title_style || 'plain'))?.label ?? '') : t('无开头文字')}</Row>
             <Row label={t('原声')}>{draft.original_audio ? t('保留') : t('已关闭')}</Row>
+            <Row label={t('voice.title')}>
+              {draft.voice_dubbing?.enabled
+                ? `${languages.find(l => l.value === draft.voice_dubbing!.target_language)?.label || draft.voice_dubbing.target_language} · ${draft.voice_dubbing.rvc_enabled ? t('voice.provider_rvc') : t('voice.provider_edge')}`
+                : t('已关闭')}
+            </Row>
             <Row label={t("字幕")}>{subtitlesOn?t("字幕压进画面"):t("已关闭")}</Row>
             {showExport && previewUrl && currentJob
               ? <ExportCover key={currentJob.job_id} projectId={projectId} job={currentJob} variant={coverVariant} />

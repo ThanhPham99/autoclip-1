@@ -73,6 +73,7 @@ data/*.json
 data/*.port
 
 # 项目数据目录（包含用户上传的视频和生成的文件）
+data/
 data/projects/
 data/uploads/
 data/temp/
@@ -80,7 +81,11 @@ data/output/
 data/backups/
 data/cache/
 data/shutdown_markers/
+data/rvc_models/
+data/applio_assets/
+data/ollama/
 backend/data/
+graphify-out/
 
 # 前端依赖与构建产物
 node_modules/

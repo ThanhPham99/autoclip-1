@@ -341,8 +341,16 @@ def is_local_url(url: Optional[str]) -> bool:
         host = (urlparse(url).hostname or "").lower()
     except Exception:  # noqa: BLE001
         return False
-    if host in ("localhost", "0.0.0.0", "host.docker.internal") or host.endswith(".local") or host.endswith(".localhost"):
+    if host in ("localhost", "0.0.0.0", "host.docker.internal", "ollama", "autoclip-ollama") or host.endswith(".local") or host.endswith(".localhost"):
         return True
+    env_ollama = os.getenv("OLLAMA_BASE_URL", "").strip()
+    if env_ollama:
+        try:
+            env_host = (urlparse(env_ollama).hostname or "").lower()
+            if env_host and host == env_host:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
     try:
         ip = ipaddress.ip_address(host)
         return ip.is_loopback or ip.is_private or ip.is_link_local

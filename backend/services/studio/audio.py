@@ -83,3 +83,66 @@ def measure_loudnorm(input_args: list[str], run, timeout: float) -> dict | None:
     if proc.returncode:
         return None
     return parse_loudnorm(proc.stderr or '')
+
+
+def mix_dubbing_filter(
+    *,
+    has_original: bool,
+    original_mode: str,
+    original_gain_db: float,
+    dubbing_gain_db: float,
+    loudnorm_af: str | None = None,
+    dubbing_input: int = 1,
+    output_label: str = 'audioout',
+) -> str:
+    """Build an FFmpeg filter_complex graph mixing original audio (ducked/muted) and dubbing WAV."""
+    post = loudnorm_af or _RESAMPLE
+    if has_original and original_mode == 'duck':
+        return (
+            f'[0:a:0]{_RESAMPLE},aformat=sample_fmts=fltp:channel_layouts=stereo,'
+            f'volume={original_gain_db:.2f}dB[orig_duck];'
+            f'[{dubbing_input}:a:0]{_RESAMPLE},aformat=sample_fmts=fltp:channel_layouts=stereo,'
+            f'volume={dubbing_gain_db:.2f}dB[dub_gain];'
+            f'[orig_duck][dub_gain]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,'
+            f'{post}[{output_label}]'
+        )
+    return (
+        f'[{dubbing_input}:a:0]{_RESAMPLE},aformat=sample_fmts=fltp:channel_layouts=stereo,'
+        f'volume={dubbing_gain_db:.2f}dB,{post}[{output_label}]'
+    )
+
+
+def measure_dubbed_loudnorm(
+    input_args: list[str],
+    *,
+    has_original: bool,
+    original_mode: str,
+    original_gain_db: float,
+    dubbing_gain_db: float,
+    run,
+    timeout: float,
+    dubbing_input: int = 1,
+) -> dict | None:
+    """First-pass loudnorm measurement over the mixed original + dubbing audio graph."""
+    from backend.utils.ffmpeg_utils import get_ffmpeg_path
+    graph = mix_dubbing_filter(
+        has_original=has_original,
+        original_mode=original_mode,
+        original_gain_db=original_gain_db,
+        dubbing_gain_db=dubbing_gain_db,
+        loudnorm_af=f'{_RESAMPLE},{_loudnorm(":print_format=json")}',
+        dubbing_input=dubbing_input,
+        output_label='mixmeas',
+    )
+    cmd = [
+        get_ffmpeg_path(), '-hide_banner', '-nostats', *input_args,
+        '-filter_complex', graph, '-map', '[mixmeas]', '-vn', '-sn', '-dn',
+        '-f', 'null', '-',
+    ]
+    try:
+        proc = run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    if proc.returncode:
+        return None
+    return parse_loudnorm(proc.stderr or '')

@@ -220,3 +220,6 @@
 .studio-timeline-track { position:relative; grid-column:1 / -1; height:4px; background:var(--ac-line); border-radius:4px; overflow:hidden; }
 .studio-timeline-track i { position:absolute; top:0; bottom:0; min-width:2px; border-radius:inherit; background:var(--ac-sub); }
 .studio-timeline [aria-pressed=true] i { background:var(--ac-accent); }
+.studio-voice-select { width:100%; min-width:0; }
+.studio-voice-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; }
+.studio-voice-actions { display:flex; flex-direction:column; gap:8px; width:100%; }

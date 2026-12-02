@@ -121,14 +121,40 @@ export const modelSettingsApi = {
     api.post<unknown, ValidationResult>('/settings/ai-models/test', { connection: wireRequestOptions(connection), model, vision, purpose, probe_kind: probeKind, language: opts?.language || 'zh' }, opts?.signal ? { signal: opts.signal } : undefined),
   fetchList: (connection: Connection) => api.post<unknown, FetchListResult>('/settings/ai-models/fetch-list', { connection: wireRequestOptions(connection) }),
   /** T3: stream Ollama pull progress. Caller reads the Response body as SSE. */
-  ollamaDetect: (signal?: AbortSignal) =>
-    api.get<unknown, { available: boolean; base_url: string; models: string[]; recommended_model: string | null }>('/settings/ollama/detect', { signal, timeout: 2500 }),
+  ollamaDetect: (baseUrlOrSignal?: string | AbortSignal, maybeSignal?: AbortSignal) => {
+    const baseUrl = typeof baseUrlOrSignal === 'string' ? baseUrlOrSignal : undefined
+    const signal = typeof baseUrlOrSignal === 'string' ? maybeSignal : baseUrlOrSignal
+    return api.get<
+      unknown,
+      {
+        available: boolean
+        base_url: string
+        models: string[]
+        model_details?: Array<{
+          name: string
+          size_bytes: number
+          size_mb: number
+          parameter_size: string
+          quantization_level: string
+        }>
+        recommended_model: string | null
+      }
+    >('/settings/ollama/detect', {
+      params: baseUrl ? { base_url: baseUrl } : undefined,
+      signal,
+      timeout: 2500,
+    })
+  },
   ollamaPull: (model: string, baseUrl: string, signal?: AbortSignal) =>
     fetch(buildApiUrl('/settings/ollama/pull'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, base_url: baseUrl }),
       signal,
+    }),
+  ollamaDelete: (model: string, baseUrl?: string) =>
+    api.delete<unknown, { ok: boolean; deleted: string }>('/settings/ollama/models', {
+      params: { model, ...(baseUrl ? { base_url: baseUrl } : {}) },
     }),
   chatgptSubscriptionStatus: (connectionId = 'chatgpt_subscription') =>
     api.get<unknown, ChatGPTSubscriptionStatus>('/settings/subscriptions/chatgpt/status', { params: { connection_id: connectionId } }),

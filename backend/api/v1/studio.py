@@ -210,7 +210,7 @@ async def inspect_url(body: InspectUrlBody):
 
 @router.get('/capabilities')
 def capabilities():
-    return {'visual_analysis': intelligence.ready(), 'visual_model': intelligence.visual_config()[2], 'languages': ['source', 'zh', 'en', 'ja']}
+    return {'visual_analysis': intelligence.ready(), 'visual_model': intelligence.visual_config()[2], 'languages': ['source', 'vi', 'zh', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'th']}
 
 
 @router.get('/platform-strategies')
@@ -1250,25 +1250,53 @@ def hook_variants(project_id: str, body: Draft, db: Session = Depends(get_db)):
 @router.get('/{project_id}/subtitles')
 def subtitles(project_id: str, db: Session = Depends(get_db), draft_id: Optional[str] = None,
               width: int = Query(1080, ge=1, le=32768), height: int = Query(1920, ge=1, le=32768),
-              style: Literal['clean', 'box', 'bold', 'accent'] = 'clean'):
-    """Preview readable pages on the source clock, including saved translated captions."""
+              style: Literal['clean', 'box', 'bold', 'accent'] = 'clean',
+              language: Optional[Language] = Query(default=None)):
+    """Preview readable pages on the source clock, translating live when a target language is chosen."""
     from backend.pipeline.quality import to_seconds
     from backend.services.publish_export import _load_srt_entries, subtitle_line_limit
+    from backend.services.studio import render
     from backend.services.studio.caption_layout import timed_screens
     project_or_404(project_id, db)
+    draft = None
     package = None
     if draft_id:
         draft = next((d for d in store.read(project_id)['drafts'] if d['id'] == draft_id), None)
         package = (draft or {}).get('packaging')
+    warnings: list[str] = []
     if package and package.get('cues'):
         rows = [(c['start'], c['end'], c['text']) for c in package['cues']]
+        effective_lang = package.get('audience_language') or 'source'
+        translated = False
     else:
-        rows = [(to_seconds(e['start_time']), to_seconds(e['end_time']), e.get('text') or '')
-                for e in _load_srt_entries(project_id)]
+        srt_rows = [(to_seconds(e['start_time']), to_seconds(e['end_time']), e.get('text') or '')
+                    for e in _load_srt_entries(project_id)]
+        effective_lang = language or (draft or {}).get('language') or 'source'
+        if effective_lang != 'source':
+            scenes = (draft or {}).get('scenes') or []
+            if scenes:
+                scoped = [
+                    r for r in srt_rows
+                    if any(r[0] < s['end'] and r[1] > s['start'] for s in scenes)
+                ]
+                rows = scoped or srt_rows
+            else:
+                rows = srt_rows
+            rows, translated = render.translate_subtitle_rows(
+                project_id, effective_lang, rows, warnings=warnings,
+            )
+        else:
+            rows = srt_rows
+            translated = False
     limit = subtitle_line_limit(width, height, style)
-    return {'cues': [{'start': a, 'end': b, 'text': page.replace('\\N', '\n')}
-                     for start, end, text in rows if end > start
-                     for a, b, page, _ in timed_screens(text, start, end, limit)]}
+    return {
+        'cues': [{'start': a, 'end': b, 'text': page.replace('\\N', '\n')}
+                 for start, end, text in rows if end > start
+                 for a, b, page, _ in timed_screens(text, start, end, limit)],
+        'language': effective_lang,
+        'translated': translated,
+        'warning': warnings[0] if warnings else '',
+    }
 
 
 @router.get('/framing/status')
@@ -1498,3 +1526,72 @@ def rendered_video(project_id: str, job_id: str, download: bool = False, db: Ses
     if not path.is_file():
         raise HTTPException(404, '导出文件已移除')
     return FileResponse(path, media_type='video/mp4', filename=path.name if download else None)
+
+
+class DraftDubbingPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    draft: Draft
+    mode: Literal['sample', 'full'] = 'sample'
+
+
+@router.post('/{project_id}/drafts/{draft_id}/dubbing-preview')
+def preview_draft_dubbing(project_id: str, draft_id: str, body: DraftDubbingPreviewRequest, db: Session = Depends(get_db)):
+    """Synthesize a quick Edge-TTS (+ optional RVC v2) preview track for the draft."""
+    from backend.pipeline.quality import to_seconds
+    from backend.services.publish_export import _load_srt_entries
+    from backend.services import voice_dubbing, voice_dubbing_settings
+    from backend.services.studio import audio as studio_audio
+
+    project_or_404(project_id, db)
+    draft = body.draft
+    if draft.id != draft_id:
+        raise HTTPException(400, '草稿 ID 不匹配')
+    call(validate_draft, project_id, draft)
+    cfg = draft.voice_dubbing
+    if cfg is None or not cfg.enabled:
+        raise HTTPException(422, '请先开启语音配音')
+
+    try:
+        entries = _load_srt_entries(project_id)
+    except Exception:  # noqa: BLE001 - draft packaging cues may still exist without SRT
+        entries = []
+    scoped = [
+        e.copy() for e in entries
+        if any(to_seconds(e['start_time']) < s.end and to_seconds(e['end_time']) > s.start for s in draft.scenes)
+    ]
+    total_duration = sum(studio_audio.scene_duration(s) for s in draft.scenes)
+    global_cfg = voice_dubbing_settings.load_settings()
+    warnings: list[str] = []
+    preview_name = f'preview-{draft_id}.wav'
+    wav_path, provider = call(
+        voice_dubbing.build_dubbing_track,
+        project_id,
+        draft,
+        scoped,
+        total_duration,
+        cfg,
+        warnings,
+        applio_url=global_cfg.rvc.applio_url,
+        max_speedup=global_cfg.max_speedup,
+        max_cues=3 if body.mode == 'sample' else None,
+        filename=preview_name,
+    )
+    if wav_path is None:
+        raise HTTPException(422, warnings[0] if warnings else 'voice.warn.no_cues')
+    return {
+        'filename': wav_path.name,
+        'audio_url': f'/studio/{project_id}/dubbing/{wav_path.name}',
+        'language': cfg.target_language,
+        'provider': provider,
+        'warnings': warnings,
+    }
+
+
+@router.get('/{project_id}/dubbing/{filename}')
+def download_dubbing_audio(project_id: str, filename: str, db: Session = Depends(get_db)):
+    from backend.services import voice_dubbing
+    project_or_404(project_id, db)
+    path = voice_dubbing.safe_dubbing_file(project_id, filename)
+    if path is None:
+        raise HTTPException(404, '配音音频不存在')
+    return FileResponse(path, media_type='audio/wav', headers={'Cache-Control': 'no-store'})

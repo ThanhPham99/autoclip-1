@@ -116,11 +116,42 @@ class ConnectionTestRequest(BaseModel):
 class OllamaPullRequest(BaseModel):
     """One-click pull for the T3 recommended local models."""
     model: str = Field(min_length=1, max_length=200)
-    base_url: str = Field(default='http://127.0.0.1:11434/v1', max_length=500)
+    base_url: str = Field(default='', max_length=500)
 
 
 _OLLAMA_EMBED_RE = ('embed', 'bge-', 'rerank', 'nomic-')
 _OLLAMA_PREFERRED_PREFIXES = ('qwen3.5', 'qwen3', 'qwen2.5', 'gemma4', 'gemma3', 'deepseek', 'llama3')
+
+
+def _default_ollama_base_url() -> str:
+    return os.getenv('OLLAMA_BASE_URL', '').strip() or 'http://127.0.0.1:11434/v1'
+
+
+def _resolve_ollama_base_url(base_url: Optional[str]) -> str:
+    """Resolve the effective Ollama base URL, preferring OLLAMA_BASE_URL when running in Docker."""
+    cleaned = (base_url or '').strip()
+    env_url = os.getenv('OLLAMA_BASE_URL', '').strip()
+    if not cleaned:
+        return env_url or 'http://127.0.0.1:11434/v1'
+    if env_url:
+        from urllib.parse import urlparse
+        req_host = (urlparse(cleaned if '://' in cleaned else f'http://{cleaned}').hostname or '').lower()
+        env_host = (urlparse(env_url if '://' in env_url else f'http://{env_url}').hostname or '').lower()
+        if req_host in ('127.0.0.1', 'localhost') and env_host not in ('', '127.0.0.1', 'localhost'):
+            return env_url
+    return cleaned
+
+
+def _ollama_root_and_v1(raw_base: str) -> tuple[str, str]:
+    from urllib.parse import urlparse
+    parsed = urlparse(raw_base if '://' in raw_base else 'http://' + raw_base)
+    host = parsed.hostname or '127.0.0.1'
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    root = f"{parsed.scheme or 'http'}://{host}:{port}"
+    if raw_base.rstrip('/').endswith('/v1'):
+        root = raw_base.rstrip('/')[:-3].rstrip('/') or root
+    normalized_v1 = root.rstrip('/') + '/v1'
+    return root.rstrip('/'), normalized_v1
 
 
 def _pick_recommended_ollama_model(models: list[str], *, low_spec: bool = False) -> Optional[str]:
@@ -139,32 +170,26 @@ def _pick_recommended_ollama_model(models: list[str], *, low_spec: bool = False)
 
 
 @router.get('/ollama/detect')
-def ollama_detect_local(base_url: str = Query(default='http://127.0.0.1:11434/v1', max_length=500)):
+def ollama_detect_local(base_url: Optional[str] = Query(default=None, max_length=500)):
     """Fast local-only probe (800ms) for a running Ollama daemon and its installed models."""
-    from urllib.parse import urlparse
     import httpx
     from backend.core import hardware_profile
     from backend.core.llm_providers import is_local_url
 
     hw = hardware_profile.detect()
-    raw_base = (base_url or '').strip() or 'http://127.0.0.1:11434/v1'
+    raw_base = _resolve_ollama_base_url(base_url)
     if not is_local_url(raw_base):
         raise HTTPException(status_code=400, detail='Ollama detect only allowed for local addresses')
-    parsed = urlparse(raw_base if '://' in raw_base else 'http://' + raw_base)
-    host = parsed.hostname or '127.0.0.1'
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    root = f"{parsed.scheme or 'http'}://{host}:{port}"
-    if raw_base.rstrip('/').endswith('/v1'):
-        root = raw_base.rstrip('/')[:-3].rstrip('/') or root
-    normalized_v1 = root.rstrip('/') + '/v1'
+    root, normalized_v1 = _ollama_root_and_v1(raw_base)
     try:
         with httpx.Client(timeout=0.8, trust_env=False) as client:
-            resp = client.get(root.rstrip('/') + '/api/tags')
+            resp = client.get(root + '/api/tags')
             if resp.status_code != 200:
                 return {
                     'available': False,
                     'base_url': normalized_v1,
                     'models': [],
+                    'model_details': [],
                     'recommended_model': None,
                     'low_spec': hw['low_spec'],
                     'ram_tier': hw['ram_tier'],
@@ -175,18 +200,31 @@ def ollama_detect_local(base_url: str = Query(default='http://127.0.0.1:11434/v1
             'available': False,
             'base_url': normalized_v1,
             'models': [],
+            'model_details': [],
             'recommended_model': None,
             'low_spec': hw['low_spec'],
             'ram_tier': hw['ram_tier'],
         }
     names: list[str] = []
+    model_details: list[dict[str, Any]] = []
     for item in (data.get('models') if isinstance(data, dict) else []) or []:
         if isinstance(item, dict) and isinstance(item.get('name'), str) and item['name'].strip():
-            names.append(item['name'].strip())
+            name = item['name'].strip()
+            names.append(name)
+            size_bytes = item.get('size') if isinstance(item.get('size'), int) else 0
+            details = item.get('details') if isinstance(item.get('details'), dict) else {}
+            model_details.append({
+                'name': name,
+                'size_bytes': size_bytes,
+                'size_mb': round(size_bytes / (1024 * 1024), 1) if size_bytes else 0.0,
+                'parameter_size': str(details.get('parameter_size') or ''),
+                'quantization_level': str(details.get('quantization_level') or ''),
+            })
     return {
         'available': True,
         'base_url': normalized_v1,
         'models': names,
+        'model_details': model_details,
         'recommended_model': _pick_recommended_ollama_model(names, low_spec=hw['low_spec']),
         'low_spec': hw['low_spec'],
         'ram_tier': hw['ram_tier'],
@@ -201,7 +239,6 @@ def ollama_pull_model(body: OllamaPullRequest):
     ``status`` / ``completed`` / ``total`` / ``done`` / ``error`` only.
     """
     import json as _json
-    from urllib.parse import urlparse
     import httpx
     from fastapi.responses import StreamingResponse
     from backend.core.llm_providers import is_local_url
@@ -209,22 +246,13 @@ def ollama_pull_model(body: OllamaPullRequest):
     model = body.model.strip()
     if not model or any(ch in model for ch in ('\n', '\r', ' ')):
         raise HTTPException(status_code=422, detail='Invalid model name')
-    raw_base = (body.base_url or '').strip() or 'http://127.0.0.1:11434/v1'
-    try:
-        parsed = urlparse(raw_base if '://' in raw_base else 'http://' + raw_base)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=422, detail='Invalid base_url') from exc
+    raw_base = _resolve_ollama_base_url(body.base_url)
     if not is_local_url(raw_base):
         raise HTTPException(status_code=400, detail='Ollama pull only allowed for local addresses')
-    host = parsed.hostname or '127.0.0.1'
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    # Ollama native API lives on the root, not /v1.
-    root = f"{parsed.scheme or 'http'}://{host}:{port}"
-    if raw_base.rstrip('/').endswith('/v1'):
-        root = raw_base.rstrip('/')[:-3].rstrip('/') or root
+    root, _ = _ollama_root_and_v1(raw_base)
 
     def events():
-        url = root.rstrip('/') + '/api/pull'
+        url = root + '/api/pull'
         try:
             with httpx.stream('POST', url, json={'name': model, 'stream': True},
                               timeout=None, trust_env=False) as response:
@@ -259,6 +287,35 @@ def ollama_pull_model(body: OllamaPullRequest):
 
     return StreamingResponse(events(), media_type='text/event-stream',
                              headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
+@router.delete('/ollama/models')
+def ollama_delete_model(
+    model: str = Query(..., min_length=1, max_length=200),
+    base_url: Optional[str] = Query(default=None, max_length=500),
+):
+    """Delete an installed model from the local/container Ollama daemon."""
+    import httpx
+    from backend.core.llm_providers import is_local_url
+
+    cleaned_model = model.strip()
+    if not cleaned_model or any(ch in cleaned_model for ch in ('\n', '\r', ' ')):
+        raise HTTPException(status_code=422, detail='Invalid model name')
+    raw_base = _resolve_ollama_base_url(base_url)
+    if not is_local_url(raw_base):
+        raise HTTPException(status_code=400, detail='Ollama delete only allowed for local addresses')
+    root, _ = _ollama_root_and_v1(raw_base)
+    try:
+        with httpx.Client(timeout=15.0, trust_env=False) as client:
+            resp = client.request('DELETE', root + '/api/delete', json={'name': cleaned_model})
+            if resp.status_code >= 400:
+                detail = resp.text[:200] if resp.text else f'HTTP {resp.status_code}'
+                raise HTTPException(resp.status_code if resp.status_code < 500 else 502, detail)
+    except HTTPException:
+        raise
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f'Ollama unreachable: {type(exc).__name__}') from None
+    return {'ok': True, 'deleted': cleaned_model}
 
 
 

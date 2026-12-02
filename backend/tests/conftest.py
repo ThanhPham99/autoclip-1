@@ -107,9 +107,11 @@ def _qa_stays_off_for_unrelated_renders(monkeypatch, request):
 def _isolated_branding_settings(tmp_path, monkeypatch, request):
     if request.node.get_closest_marker("stdlib_only"):
         return
-    from backend.services import output_branding, output_captions
+    from backend.services import output_branding, output_captions, voice_dubbing_settings
     monkeypatch.setattr(output_branding, 'settings_path', lambda: tmp_path / 'output-branding.json')
     monkeypatch.setattr(output_captions, 'settings_path', lambda: tmp_path / 'output-captions.json')
+    monkeypatch.setattr(voice_dubbing_settings, 'settings_path', lambda: tmp_path / 'voice-dubbing.json')
+    monkeypatch.setattr(voice_dubbing_settings, 'rvc_models_dir', lambda: tmp_path / 'rvc_models')
 
 
 @pytest.fixture(autouse=True)

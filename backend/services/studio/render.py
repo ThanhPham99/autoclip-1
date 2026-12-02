@@ -1,5 +1,7 @@
 """Render immutable draft snapshots using the existing ffmpeg layout/subtitle code."""
 from backend.core.failure_codes import UserFacingError
+import hashlib
+import json
 import logging
 import os
 import math
@@ -24,6 +26,7 @@ _SUBTITLE_TRANSLATION_PROMPT = (
     '不要合并、拆分或增删条目，不添加事实。'
     '只返回 {"title":"...","cues":[{"n":1,"text":"..."}]}。'
 )
+_TRANSLATION_BATCH_SIZE = 40
 
 
 def _mask_captions(graph, band):
@@ -48,7 +51,8 @@ def _mask_captions(graph, band):
 def _needs_translation(language, hook, entries):
     """Skip the model call when the hook and captions are already in the target language."""
     from backend.services.studio.packaging import CJK, KANA, foreign_for, source_language
-    if language not in ('zh', 'en', 'ja'):
+    detectable = ('zh', 'en', 'ja', 'vi', 'ko', 'th')
+    if language not in detectable:
         return True
     if entries and source_language([e.get('text', '') for e in entries]) != language:
         return True
@@ -58,6 +62,8 @@ def _needs_translation(language, hook, entries):
         if language == 'zh' and not CJK.search(hook):
             return True
         if language == 'ja' and not (CJK.search(hook) or KANA.search(hook)):
+            return True
+        if language not in ('zh', 'en', 'ja') and source_language([hook]) != language:
             return True
     return False
 
@@ -112,7 +118,9 @@ def _apply_cue_translation(hook, entries, title, aligned):
 def _translate_hook_and_cues(language, hook, entries, warnings):
     """Translate by cue number. One retry within a bounded budget, then source text fills any gap."""
     from backend.core.job_budget import JobDurationExceeded, clip_step_budget
+    from backend.services.voice_dubbing import LANGUAGE_DISPLAY_NAMES
 
+    target_name = LANGUAGE_DISPLAY_NAMES.get(language, language)
     payload = [{'n': index, 'text': entry.get('text', '')} for index, entry in enumerate(entries, start=1)]
     source_count = len(entries)
     best = None
@@ -120,7 +128,7 @@ def _translate_hook_and_cues(language, hook, entries, warnings):
         with clip_step_budget(300):
             for _ in range(2):
                 title, aligned, returned = _parse_translated_cues(text_json(
-                    _SUBTITLE_TRANSLATION_PROMPT, {'language': language, 'title': hook, 'cues': payload},
+                    _SUBTITLE_TRANSLATION_PROMPT, {'language': target_name, 'title': hook, 'cues': payload},
                 ), source_count)
                 if len(aligned) == source_count and returned == source_count:
                     return _apply_cue_translation(hook, entries, title, aligned)
@@ -142,6 +150,87 @@ def _translate_hook_and_cues(language, hook, entries, warnings):
     if missing > 0:
         warnings.append('部分字幕未能翻译，已保留原文')
     return _apply_cue_translation(hook, entries, title, aligned)
+
+
+def _subtitle_cache_path(project_id: str, language: str, rows: list[tuple[float, float, str]]) -> Path:
+    payload = [[round(float(s), 3), round(float(e), 3), str(t)] for s, e, t in rows]
+    digest = hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode('utf-8')).hexdigest()
+    return directory(project_id) / 'output' / 'studio' / 'subtitles_cache' / f'{language}-{digest[:16]}.json'
+
+
+def _load_cached_subtitle_translation(
+    project_id: str, language: str, rows: list[tuple[float, float, str]],
+) -> list[str] | None:
+    cache_path = _subtitle_cache_path(project_id, language, rows)
+    try:
+        if not cache_path.is_file():
+            return None
+        data = json.loads(cache_path.read_text(encoding='utf-8'))
+        if isinstance(data, list) and len(data) == len(rows) and all(isinstance(x, str) and x.strip() for x in data):
+            return data
+    except Exception:  # noqa: BLE001 - treat damaged cache as a miss
+        return None
+    return None
+
+
+def _save_cached_subtitle_translation(
+    project_id: str, language: str, rows: list[tuple[float, float, str]], translated_texts: list[str],
+) -> None:
+    cache_path = _subtitle_cache_path(project_id, language, rows)
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(cache_path.parent), prefix=cache_path.name + '.', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                json.dump(translated_texts, handle, ensure_ascii=False)
+            os.replace(tmp_name, cache_path)
+        finally:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+    except Exception:  # noqa: BLE001 - cache write is best-effort
+        logger.debug('Failed to cache subtitle translation for %s', project_id)
+
+
+def translate_subtitle_rows(
+    project_id: str,
+    language: str,
+    rows: list[tuple[float, float, str]],
+    *,
+    warnings: list[str] | None = None,
+) -> tuple[list[tuple[float, float, str]], bool]:
+    """Translate `(start, end, text)` subtitle rows in batches with disk caching."""
+    if not rows or not language or language == 'source':
+        return rows, False
+    entries = [{'text': text} for _, _, text in rows]
+    if not _needs_translation(language, '', entries):
+        return rows, False
+
+    cached = _load_cached_subtitle_translation(project_id, language, rows)
+    if cached is not None:
+        return [(s, e, tr) for (s, e, _), tr in zip(rows, cached)], True
+
+    had_warning = False
+    collected_warnings: list[str] = []
+    for start in range(0, len(entries), _TRANSLATION_BATCH_SIZE):
+        batch = entries[start:start + _TRANSLATION_BATCH_SIZE]
+        batch_warnings: list[str] = []
+        _translate_hook_and_cues(language, '', batch, batch_warnings)
+        if batch_warnings:
+            had_warning = True
+            for w in batch_warnings:
+                if w not in collected_warnings:
+                    collected_warnings.append(w)
+
+    if warnings is not None:
+        for w in collected_warnings:
+            if w not in warnings:
+                warnings.append(w)
+
+    translated_texts = [e['text'] for e in entries]
+    changed = any(tr != orig for tr, (_, _, orig) in zip(translated_texts, rows))
+    if not had_warning and changed:
+        _save_cached_subtitle_translation(project_id, language, rows, translated_texts)
+    return [(s, e, tr) for (s, e, _), tr in zip(rows, translated_texts)], changed
 
 
 def recover_empty_packaging(project_id, draft: Draft, warnings: list[str]) -> Draft:
@@ -245,23 +334,49 @@ def render_draft(project_id, video, draft: Draft, job_id, progress, *, brand_out
     w, h = int(w) // 2 * 2, int(h) // 2 * 2
     warnings = []
     draft = recover_empty_packaging(project_id, draft, warnings)
+    dub_cfg = draft.voice_dubbing
+    dubbing_enabled = bool(dub_cfg and dub_cfg.enabled)
     keep_audio = draft.original_audio and audio.has_audio(video)
-    if draft.original_audio and not keep_audio:
+    if draft.original_audio and not keep_audio and not dubbing_enabled:
         warnings.append('原素材没有音轨，本次导出无声')
     packaged = draft.packaging is not None
     # Template packaging carries its own captions and title; the legacy subtitle/title path stays off.
-    entries = _load_srt_entries(project_id) if draft.subtitles and not packaged else []
+    all_srt_entries = _load_srt_entries(project_id) if (draft.subtitles and not packaged) or dubbing_enabled else []
     # Only transmit the subtitle rows used by this draft, never unrelated transcript text.
     from backend.pipeline.quality import to_seconds
-    entries = [e.copy() for e in entries if any(to_seconds(e['start_time']) < s.end and to_seconds(e['end_time']) > s.start for s in draft.scenes)]
+    scoped_entries = [e.copy() for e in all_srt_entries if any(to_seconds(e['start_time']) < s.end and to_seconds(e['end_time']) > s.start for s in draft.scenes)]
+    entries = scoped_entries if (draft.subtitles and not packaged) else []
     hook = '' if packaged else draft.hook
-    if draft.language != 'source' and (hook or entries) and _needs_translation(draft.language, hook, entries):
-        hook = _translate_hook_and_cues(draft.language, hook, entries, warnings)
+    if draft.language != 'source':
+        if entries:
+            entry_rows = [
+                (to_seconds(e['start_time']), to_seconds(e['end_time']), e.get('text') or '')
+                for e in entries
+            ]
+            translated_rows, _ = translate_subtitle_rows(
+                project_id, draft.language, entry_rows, warnings=warnings,
+            )
+            for entry, (_, _, tr_text) in zip(entries, translated_rows):
+                entry['text'] = tr_text
+        if hook and _needs_translation(draft.language, hook, []):
+            hook = _translate_hook_and_cues(draft.language, hook, [], warnings)
     font = resolve_cjk_font()
     if hook and draft.title_style not in title_art.STYLES and not font:
         raise UserFacingError('缺少中文字体，无法烧录开头文字，请安装 Noto Sans CJK')
     if draft.subtitles and not entries and not packaged:
         warnings.append('原素材没有可用字幕，本次未烧录字幕')
+    dubbing_wav = None
+    dubbing_provider = 'none'
+    if dubbing_enabled and dub_cfg is not None:
+        from backend.services import voice_dubbing, voice_dubbing_settings
+        clip_total = sum(audio.scene_duration(scene) for scene in draft.scenes)
+        global_dub = voice_dubbing_settings.load_settings()
+        dubbing_wav, dubbing_provider = voice_dubbing.build_dubbing_track(
+            project_id, draft, scoped_entries, clip_total, dub_cfg, warnings,
+            applio_url=global_dub.rvc.applio_url,
+            max_speedup=global_dub.max_speedup,
+            filename=f'{job_id}.wav',
+        )
     # Fail a spent model budget before starting encode; ffmpeg/HTML capture are local work.
     project_cancellation.checkpoint(project_id)
     from backend.core.job_budget import pause_clip_job_budget
@@ -271,13 +386,14 @@ def render_draft(project_id, video, draft: Draft, job_id, progress, *, brand_out
             entries, hook, font, brand_outro=brand_outro, html_template=html_template,
             html_fallback=html_fallback, features=features, safe_area=safe_area,
             requested_template=requested_template,
+            dubbing_wav=dubbing_wav, dubbing_provider=dubbing_provider,
         )
 
 
 def _encode_draft(
     project_id, video, draft, job_id, progress, info, w, h, warnings, keep_audio,
     entries, hook, font, *, brand_outro, html_template, html_fallback, features, safe_area,
-    requested_template,
+    requested_template, dubbing_wav=None, dubbing_provider='none',
 ):
     """ffmpeg / HTML overlay wall clock. Paused from the clip-job model budget (P1 #8)."""
     packaged = draft.packaging is not None
@@ -594,8 +710,33 @@ def _encode_draft(
             concat.write_text(''.join(f"file {concat_quote(part)}\nduration {duration:.9f}\n" for part, duration in zip(parts, durations)), encoding='utf-8')
             # Encode AAC only once. Per-cut AAC packets add encoder delay and can
             # leave mismatched stream layouts when a selected interval is silent.
-            cmd = [get_ffmpeg_path(), '-v', 'error', '-f', 'concat', '-safe', '0', '-i', str(concat), '-map', '0:v:0', '-c:v', 'copy']
-            if keep_audio:
+            cmd = [get_ffmpeg_path(), '-v', 'error', '-f', 'concat', '-safe', '0', '-i', str(concat)]
+            has_dubbing = bool(dubbing_wav and Path(dubbing_wav).is_file())
+            if has_dubbing:
+                cmd += ['-i', str(dubbing_wav)]
+            cmd += ['-map', '0:v:0', '-c:v', 'copy']
+            if has_dubbing and draft.voice_dubbing is not None:
+                dub_cfg = draft.voice_dubbing
+                mix_inputs = ['-f', 'concat', '-safe', '0', '-i', str(concat), '-i', str(dubbing_wav)]
+                measured = audio.measure_dubbed_loudnorm(
+                    mix_inputs,
+                    has_original=keep_audio,
+                    original_mode=dub_cfg.original_audio_mode,
+                    original_gain_db=dub_cfg.original_audio_gain_db,
+                    dubbing_gain_db=dub_cfg.dubbing_gain_db,
+                    run=project_cancellation.run,
+                    timeout=max(120, sum(durations)),
+                )
+                audio_filter = audio.loudnorm_filter(measured)
+                dub_graph = audio.mix_dubbing_filter(
+                    has_original=keep_audio,
+                    original_mode=dub_cfg.original_audio_mode,
+                    original_gain_db=dub_cfg.original_audio_gain_db,
+                    dubbing_gain_db=dub_cfg.dubbing_gain_db,
+                    loudnorm_af=audio_filter,
+                )
+                cmd += ['-filter_complex', dub_graph, '-map', '[audioout]', '-c:a', 'aac', '-b:a', '160k']
+            elif keep_audio:
                 # Preview and QA both expect -14 LUFS / -1 dBTP. Classic mixes measured
                 # around -22 LUFS when this pass was HTML-only. A failed measurement
                 # keeps the plain resample.
@@ -656,6 +797,12 @@ def _encode_draft(
         project_cancellation.checkpoint(project_id)
         _replace_output(ready, output)
         result = {'title': draft.title, 'duration': duration, 'width': w, 'height': h, 'warnings': warnings, 'outro_applied': outro_applied}
+        if dubbing_wav and draft.voice_dubbing is not None:
+            result['dubbing'] = {
+                'language': draft.voice_dubbing.target_language,
+                'provider': dubbing_provider,
+                'mode': draft.voice_dubbing.original_audio_mode,
+            }
         if overlay_job is not None:
             from backend.services import video_encoder
             result['template_render'] = _template_report(overlay_job, video_encoder.encoder())

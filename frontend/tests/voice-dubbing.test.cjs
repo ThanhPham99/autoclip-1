@@ -1,0 +1,57 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+
+const ROOT = path.resolve(__dirname, '../..')
+const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8')
+
+test('studio types include Vietnamese target language and DraftVoiceDubbing schema', () => {
+  const types = read('frontend/src/features/studio/types.ts')
+  assert.match(types, /export type Language = 'source' \| 'vi'/)
+  assert.match(types, /\{ value: 'vi', label: 'Tiếng Việt' \}/)
+  assert.match(types, /export interface DraftVoiceDubbing/)
+  assert.match(types, /voice_dubbing\?: DraftVoiceDubbing \| null/)
+})
+
+test('SettingsPage and Studio inspectors mount VoiceDubbingSettings and VoiceDubbingPanel', () => {
+  const settingsPage = read('frontend/src/pages/SettingsPage.tsx')
+  const inspector = read('frontend/src/features/studio/editor/EditorInspector.tsx')
+  const panel = read('frontend/src/features/studio/DraftSettingsPanel.tsx')
+  const editor = read('frontend/src/features/studio/StudioEditor.tsx')
+  const dubSettings = read('frontend/src/features/settings/VoiceDubbingSettings.tsx')
+  const dubPanel = read('frontend/src/features/studio/VoiceDubbingPanel.tsx')
+  const api = read('frontend/src/services/api.ts')
+  const studioApi = read('frontend/src/features/studio/api.ts')
+
+  assert.match(settingsPage, /import VoiceDubbingSettings from '\.\.\/features\/settings\/VoiceDubbingSettings'/)
+  assert.match(settingsPage, /<VoiceDubbingSettings \/>/)
+  assert.match(settingsPage, /voice:\s*\{\s*section:\s*'app',\s*anchor:\s*'voice-dubbing-settings'/)
+  assert.match(inspector, /import VoiceDubbingPanel from '\.\.\/VoiceDubbingPanel'/)
+  assert.match(inspector, /<VoiceDubbingPanel projectId=\{projectId\} draft=\{draft\} patch=\{patch\} \/>/)
+  assert.match(panel, /import VoiceDubbingPanel from '\.\/VoiceDubbingPanel'/)
+  assert.match(panel, /<VoiceDubbingPanel projectId=\{projectId\} draft=\{draft\} patch=\{patch\} \/>/)
+  assert.match(editor, /draft\.voice_dubbing\?\.enabled/)
+  assert.match(editor, /studioApi\.subtitles\([\s\S]*draftLanguage/)
+  assert.match(inspector, /studio\.workbench\.transcript_translating/)
+  assert.match(dubSettings, /voiceDubbingApi\.previewVoice/)
+  assert.match(dubSettings, /voiceDubbingApi\.uploadRvcModel/)
+  assert.match(dubSettings, /voiceDubbingApi\.deleteRvcModel/)
+  assert.match(dubPanel, /studioApi\.dubbingPreview/)
+  assert.match(api, /export const voiceDubbingApi =/)
+  assert.match(api, /deleteRvcModel:/)
+  assert.match(api, /X-Dubbing-Warning/)
+  assert.match(studioApi, /dubbingPreview:/)
+})
+
+test('voice.* i18n keys exist across en, vi, and zh locales', () => {
+  const en = JSON.parse(read('frontend/src/i18n/locales/en.json'))
+  const vi = JSON.parse(read('frontend/src/i18n/locales/vi.json'))
+  const zh = JSON.parse(read('frontend/src/i18n/locales/zh.json'))
+  const voiceKeys = Object.keys(en).filter(k => k.startsWith('voice.'))
+  assert.ok(voiceKeys.length >= 35)
+  for (const key of voiceKeys) {
+    assert.ok(vi[key] && vi[key].trim(), `Missing vi translation for ${key}`)
+    assert.ok(zh[key] && zh[key].trim(), `Missing zh translation for ${key}`)
+  }
+})

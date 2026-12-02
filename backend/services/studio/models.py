@@ -18,7 +18,7 @@ def _without_removed_caption_keys(value, keys: frozenset[str]):
     return value
 
 Goal = Literal['content', 'highlight', 'promo']
-Language = Literal['source', 'zh', 'en', 'ja']
+Language = Literal['source', 'vi', 'zh', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'th']
 
 class Preferences(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -143,8 +143,8 @@ class Packaging(BaseModel):
 
     version: Literal[1, 2] = 1
     template: str
-    audience_language: Literal['zh', 'en', 'ja']
-    source_language: Literal['zh', 'en', 'ja', 'other'] = 'other'
+    audience_language: Literal['vi', 'zh', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'th']
+    source_language: Literal['vi', 'zh', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'th', 'other'] = 'other'
     title_lines: list[str] = Field(default_factory=list, max_length=2)
     title_accent_line: int = Field(default=1, ge=0, le=1)
     cues: list[PackagingCue] = Field(default_factory=list, max_length=600)
@@ -215,6 +215,27 @@ class AudioTrack(BaseModel):
     provider: str = Field(default='', max_length=32)
 
 
+class DraftVoiceDubbing(BaseModel):
+    """Per-draft Edge-TTS + Applio RVC v2 voice dubbing configuration."""
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    enabled: bool = False
+    target_language: Language = 'vi'
+    edge_voice: str = Field(default='vi-VN-HoaiMyNeural', min_length=1, max_length=120)
+    edge_rate: str = Field(default='+0%', pattern=r'^[+-]\d{1,3}%$', max_length=12)
+    edge_pitch: str = Field(default='+0Hz', pattern=r'^[+-]\d{1,3}Hz$', max_length=12)
+    original_audio_mode: Literal['duck', 'mute'] = 'duck'
+    original_audio_gain_db: float = Field(default=-18.0, ge=-36.0, le=0.0)
+    dubbing_gain_db: float = Field(default=0.0, ge=-12.0, le=12.0)
+    rvc_enabled: bool = True
+    rvc_model: str = Field(default='', max_length=240)
+    rvc_index: str = Field(default='', max_length=240)
+    rvc_pitch: int = Field(default=0, ge=-24, le=24)
+    rvc_index_rate: float = Field(default=0.75, ge=0.0, le=1.0)
+    rvc_f0_method: Literal['rmvpe', 'fcpe', 'pm', 'harvest', 'crepe'] = 'rmvpe'
+    rvc_rms_mix_rate: float = Field(default=0.25, ge=0.0, le=1.0)
+    rvc_protect: float = Field(default=0.33, ge=0.0, le=0.5)
+
+
 class Draft(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -254,6 +275,7 @@ class Draft(BaseModel):
     caption_mask: tuple[float, float] | None = None
     # Reserved multi-track audio stems (e.g. Seed Audio 1.5 translated dubbing / SFX / BGM).
     audio_tracks: list[AudioTrack] | None = Field(default=None, max_length=12)
+    voice_dubbing: DraftVoiceDubbing | None = None
 
     @field_validator('html_template')
     @classmethod

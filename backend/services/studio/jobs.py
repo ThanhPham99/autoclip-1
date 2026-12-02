@@ -759,8 +759,17 @@ def _snapshotted_captions(generation) -> bool:
     return bool(generation['output_captions'])
 
 
+def _snapshotted_voice_dubbing(generation) -> dict | None:
+    if not isinstance(generation, dict):
+        return None
+    dub = generation.get('voice_dubbing')
+    if isinstance(dub, dict) and dub.get('enabled'):
+        return dict(dub)
+    return None
+
+
 def _apply_strategy(draft, strategy_id, *, burned_subtitles=False, layout=None, output_captions=True,
-                    source_lang=None, burned_language=None):
+                    source_lang=None, burned_language=None, voice_dubbing=None):
     """Materialize platform packaging defaults without reinterpreting content.
 
     When the source already has subtitles in the picture, do not stack a second track, and
@@ -815,6 +824,8 @@ def _apply_strategy(draft, strategy_id, *, burned_subtitles=False, layout=None, 
         value['title_template_version'] = 6
     elif version in (4, 5):
         value['title_template_version'] = 6
+    if voice_dubbing and value.get('voice_dubbing') is None:
+        value['voice_dubbing'] = dict(voice_dubbing)
     return Draft.model_validate(value)
 
 
@@ -1854,6 +1865,7 @@ def _initial_derive(project_id, plan, video, generation, platforms, branding, sk
             value, strategy_id, burned_subtitles=burned, layout=layout,
             output_captions=_snapshotted_captions(generation),
             source_lang=src_lang, burned_language=burned_lang,
+            voice_dubbing=_snapshotted_voice_dubbing(generation),
         )
         derived_drafts.append(draft.model_dump())
         variants.append({
@@ -2297,6 +2309,7 @@ def _produce_on_demand(project_id, variant_id):
             value, strategy_id, burned_subtitles=burned, layout=layout,
             output_captions=_snapshotted_captions(state.get('generation')),
             source_lang=src_lang, burned_language=burned_lang,
+            voice_dubbing=_snapshotted_voice_dubbing(state.get('generation')),
         ).model_dump()
 
         def ready(data):
@@ -2549,12 +2562,15 @@ def inspect_project(project_id, options, url=None, browser=None, *, producer=Non
         state = deepcopy(previous)
         state.setdefault('schema_version', 2)
         from backend.services.output_captions import load_settings as load_output_captions
+        from backend.services.voice_dubbing_settings import load_settings as load_voice_dubbing, to_draft_config as dubbing_draft_config
         from backend.services.studio.template_choice import style_for_request
         style = style_for_request(getattr(options, 'html_template', None), features)
+        dub_settings = load_voice_dubbing()
         state['generation'] = {
             'requested_platforms': list(options.platforms),
             'branding': options.branding.model_dump(),
             'output_captions': load_output_captions().enabled,
+            **({'voice_dubbing': dubbing_draft_config(dub_settings)} if dub_settings.enabled else {}),
             'auto_start': options.auto_start,
             'portrait_style': options.portrait_style,
             **({'html_template': options.html_template} if getattr(options, 'html_template', None) else {}),

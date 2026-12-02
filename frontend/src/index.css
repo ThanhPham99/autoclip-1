@@ -3,10 +3,10 @@
 
 /* ===== AutoClip · Calm Premium design tokens (see DESIGN.md) ===== */
 :root{
+  color-scheme: light;
   --ac-bg:#F6F5F3; --ac-card:#FFFFFF; --ac-ink:#1A1A19; --ac-sub:#6E6B66; --ac-muted:#A8A59F;
   --ac-line:#EBE9E4; --ac-line-2:#F0EEEA; --ac-accent:#2D6BFF; --ac-thumb:#EEECE8; --ac-sel:#EFEDE9;
   --ac-cta-bg:#1A1A19; --ac-cta-fg:#FFFFFF; --ac-ok:#5BB36A; --ac-error:#E66A5C; --ac-warn:#E6B23C;
-  --ac-sel:#EFEDE9;
   --ac-font-sans:"Geist","PingFang SC","Noto Sans SC",system-ui,-apple-system,sans-serif;
   --ac-font-serif:"Instrument Serif",Georgia,serif;
   --ac-font-mono:"Geist Mono",ui-monospace,monospace;
@@ -17,14 +17,15 @@
   --ac-radius:16px; --ac-radius-sm:10px; --ac-radius-pill:999px;
 }
 [data-theme="dark"]{
+  color-scheme: dark;
   --ac-bg:#19181A; --ac-card:#211F22; --ac-ink:#ECEAE6; --ac-sub:#A6A29B; --ac-muted:#76726C;
   --ac-line:#2C2A2D; --ac-line-2:#232124; --ac-accent:#5A8BFF; --ac-thumb:#262428; --ac-sel:#2A282B;
   --ac-cta-bg:#ECEAE6; --ac-cta-fg:#19181A;
-  --ac-sel:#2A282B;
   --ac-shadow:0 1px 2px rgba(0,0,0,.2), 0 8px 24px rgba(0,0,0,.28);
 }
+html{scrollbar-width:thin;scrollbar-color:var(--ac-muted) transparent;}
 html,body,#root{background:var(--ac-bg);color:var(--ac-ink);}
-body{font-family:var(--ac-font-sans);-webkit-font-smoothing:antialiased;}
+body{font-family:var(--ac-font-sans);accent-color:var(--ac-accent);-webkit-font-smoothing:antialiased;}
 .ac-flag-select{width:280px;max-width:100%;height:32px;padding:0 var(--ac-space-sm);font-size:13px}
 .ac-serif{font-family:var(--ac-font-serif);}
 .ac-mono{font-family:var(--ac-font-mono);}
@@ -774,8 +775,9 @@ body { font-family: var(--ac-font-sans) !important; }
 .project-card .ant-card-body { background: var(--ac-card) !important; color: var(--ac-ink) !important; padding: 18px 20px 20px !important; }
 .project-card .ant-btn:hover { background: var(--ac-line-2) !important; border-color: var(--ac-line) !important; color: var(--ac-ink) !important; }
 /* scrollbar */
-::-webkit-scrollbar-track { background: var(--ac-line-2) !important; }
-::-webkit-scrollbar-thumb { background: var(--ac-line) !important; }
+::-webkit-scrollbar-track { background: transparent !important; }
+::-webkit-scrollbar-thumb { background: var(--ac-muted) !important; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--ac-sub) !important; }
 
 /* AntD components missed by the first override pass */
 .ant-alert { background-color: var(--ac-line-2) !important; border: 1px solid var(--ac-line) !important; }
@@ -790,7 +792,7 @@ body { font-family: var(--ac-font-sans) !important; }
 .ant-collapse-header, .ant-collapse-content { color: var(--ac-ink) !important; }
 .ant-empty-description { color: var(--ac-muted) !important; }
 .ant-radio-button-wrapper { background: var(--ac-card) !important; border-color: var(--ac-line) !important; color: var(--ac-sub) !important; }
-.ant-radio-button-wrapper-checked { background: var(--ac-accent) !important; border-color: var(--ac-accent) !important; color: #fff !important; }
+.ant-radio-button-wrapper-checked { background: var(--ac-cta-bg) !important; border-color: var(--ac-cta-bg) !important; color: var(--ac-cta-fg) !important; }
 .upload-area { background: var(--ac-line-2) !important; border: 2px dashed var(--ac-line) !important; }
 .upload-area:hover { border-color: var(--ac-accent) !important; background: color-mix(in srgb, var(--ac-accent) 6%, var(--ac-card)) !important; box-shadow: var(--ac-shadow) !important; }
 .upload-area.dragover { border-color: var(--ac-accent) !important; background: color-mix(in srgb, var(--ac-accent) 10%, var(--ac-card)) !important; }

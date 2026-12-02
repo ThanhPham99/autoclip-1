@@ -62,3 +62,109 @@ def test_local_only_selection_survives_saves_and_old_disabled_assignments(root):
     old['cover'] = {'connection_id': 'a', 'model': 'stored-image'}
     ai.path().write_text(json.dumps(old))
     assert ai.load().prefer_local_cover and not cover.load_config().enabled
+
+
+def test_subtitles_endpoint_translates_live_and_caches_and_recovers(client, root, monkeypatch):
+    from backend.services.studio import render
+    from backend.services.studio.models import Scene
+
+    (root / 'metadata').mkdir(exist_ok=True)
+    (root / 'metadata/input.srt').write_text(
+        '1\n00:00:01,000 --> 00:00:03,000\nHello everyone, welcome to the show.\n\n'
+        '2\n00:00:04,000 --> 00:00:06,000\nToday we discuss AI privacy.\n'
+    )
+    d = draft()
+    d.scenes = [Scene(id='s1', start=0.0, end=10.0)]
+    d.language = 'source'
+    store.save_draft('p1', d, create=True)
+
+    calls = []
+
+    def fake_text_json(prompt, payload):
+        calls.append(payload)
+        return {
+            'title': '',
+            'cues': [{'n': c['n'], 'text': f"VN: {c['text']}"} for c in payload['cues']],
+        }
+
+    monkeypatch.setattr(render, 'text_json', fake_text_json)
+
+    # Source language never calls LLM
+    src_resp = client.get('/studio/p1/subtitles?draft_id=d1&language=source')
+    assert src_resp.status_code == 200
+    src_body = src_resp.json()
+    assert src_body['language'] == 'source'
+    assert src_body['translated'] is False
+    assert any('Hello everyone' in c['text'] for c in src_body['cues'])
+    assert len(calls) == 0
+
+    # Changing language to Vietnamese translates live
+    vi_resp = client.get('/studio/p1/subtitles?draft_id=d1&language=vi&style=clean')
+    assert vi_resp.status_code == 200
+    vi_body = vi_resp.json()
+    assert vi_body['language'] == 'vi'
+    assert vi_body['translated'] is True
+    assert vi_body['warning'] == ''
+    assert any('VN: Hello everyone' in c['text'] for c in vi_body['cues'])
+    assert len(calls) == 1
+
+    # Style / resolution change hits cache without extra LLM calls
+    bold_resp = client.get('/studio/p1/subtitles?draft_id=d1&language=vi&style=bold&width=1920&height=1080')
+    assert bold_resp.status_code == 200
+    assert any('VN: Today we discuss' in c['text'] for c in bold_resp.json()['cues'])
+    assert len(calls) == 1
+
+
+def test_subtitles_translation_failure_returns_warning_without_poisoning_cache(client, root, monkeypatch):
+    from backend.services.studio import render
+    from backend.services.studio.models import Scene
+
+    (root / 'metadata').mkdir(exist_ok=True)
+    (root / 'metadata/input.srt').write_text('1\n00:00:01,000 --> 00:00:03,000\nFirst line in English.\n')
+    d = draft()
+    d.scenes = [Scene(id='s1', start=0.0, end=10.0)]
+    store.save_draft('p1', d, create=True)
+
+    state = {'fail': True}
+
+    def flaky_text_json(prompt, payload):
+        if state['fail']:
+            raise RuntimeError('LLM offline')
+        return {'title': '', 'cues': [{'n': 1, 'text': 'Dong dau tien bang tieng Viet.'}]}
+
+    monkeypatch.setattr(render, 'text_json', flaky_text_json)
+
+    failed = client.get('/studio/p1/subtitles?draft_id=d1&language=vi')
+    assert failed.status_code == 200
+    assert failed.json()['translated'] is False
+    assert failed.json()['warning'] != ''
+    assert 'First line' in failed.json()['cues'][0]['text']
+
+    # Recovery must succeed because failed run was NOT cached
+    state['fail'] = False
+    recovered = client.get('/studio/p1/subtitles?draft_id=d1&language=vi')
+    assert recovered.status_code == 200
+    assert recovered.json()['translated'] is True
+    assert recovered.json()['warning'] == ''
+    assert 'tieng Viet' in recovered.json()['cues'][0]['text']
+
+
+def test_translate_subtitle_rows_chunks_large_batches(root, monkeypatch):
+    from backend.services.studio import render
+
+    monkeypatch.setattr(render, '_TRANSLATION_BATCH_SIZE', 4)
+    rows = [(float(i), float(i) + 0.8, f'English sentence number {i}') for i in range(9)]
+    batch_sizes = []
+
+    def batch_text_json(prompt, payload):
+        batch_sizes.append(len(payload['cues']))
+        return {'title': '', 'cues': [{'n': c['n'], 'text': f"VI-{c['text']}"} for c in payload['cues']]}
+
+    monkeypatch.setattr(render, 'text_json', batch_text_json)
+    warnings: list[str] = []
+    translated, changed = render.translate_subtitle_rows('p1', 'vi', rows, warnings=warnings)
+    assert changed is True
+    assert warnings == []
+    assert batch_sizes == [4, 4, 1]
+    assert len(translated) == 9
+    assert translated[8][2] == 'VI-English sentence number 8'

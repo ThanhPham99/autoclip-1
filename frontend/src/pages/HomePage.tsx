@@ -4,8 +4,6 @@ import { useState, useEffect, useRef } from 'react'
 import { 
   Layout, 
   Typography, 
-  Select, 
-  Spin, 
   message 
 } from 'antd'
 import { useNavigate } from 'react-router-dom'
@@ -23,7 +21,7 @@ import { syncFollowingCover } from '../features/settings/modelDefaults'
 import { recommendTimelineReplacement } from '../features/settings/timelineReplacement'
 import { analysisProviderId, listSwitchModelOptions, usableConnectionCount } from '../features/studio/switchModelOptions'
 import { studioApi } from '../features/studio/api'
-import { Btn } from '../ui'
+import { Btn, Segmented } from '../ui'
 import { useSimpleProgressStore } from '../stores/useSimpleProgressStore'
 import { Project, useProjectStore } from '../store/useProjectStore'
 import { useProjectPolling } from '../hooks/useProjectPolling'
@@ -33,7 +31,6 @@ import { nextLiveFailure } from '../features/diagnostics/failureHintPolicy'
 
 const { Content } = Layout
 const { Title, Text } = Typography
-const { Option } = Select
 
 /** Stable identity for useProjectPolling restart binding (avoids resubscribe churn). */
 function subscribeBackendRestart(onRestart: () => void) {
@@ -47,6 +44,7 @@ export default function HomePage() {
   const navigate = useNavigate()
   const { projects, setProjects, deleteProject, loading, setLoading } = useProjectStore()
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [searchQuery, setSearchQuery] = useState<string>('')
   // null until the model document has loaded; true blocks import until the first AI service is saved.
   const [setupNeeded, setSetupNeeded] = useState<boolean | null>(null)
   const [setupRequest, setSetupRequest] = useState(0)
@@ -215,11 +213,14 @@ export default function HomePage() {
 
   const pendingImports = projects.filter(needsImportConfirmation)
   const [resumingId, setResumingId] = useState<string>('')
-  const filteredProjects = (projects || [])
-    .filter(p => !needsImportConfirmation(p))
+  const visibleProjects = (projects || []).filter(p => !needsImportConfirmation(p))
+  const normalizedSearch = searchQuery.trim().toLowerCase()
+  const filteredProjects = visibleProjects
     .filter(project => {
       const matchesStatus = !statusFilter || statusFilter === 'all' || project.status === statusFilter || (statusFilter === 'error' && project.status === 'failed')
-      return matchesStatus
+      if (!matchesStatus) return false
+      if (!normalizedSearch) return true
+      return (project.name || '').toLowerCase().includes(normalizedSearch)
     })
     .sort((a, b) => {
       // 按创建时间倒序排列，最新的在前面
@@ -249,7 +250,7 @@ export default function HomePage() {
       minHeight: '100vh',
       background: 'var(--ac-bg)'
     }}>
-      <Content className="ac-home-content" style={{ padding: '40px 56px 56px', position: 'relative' }}>
+      <Content className="ac-home-content">
         <div style={{ maxWidth: '1200px', margin: '0 auto', position: 'relative' }}>
           {liveFailure && <FailureHint active project={liveFailure} />}
           <FirstRunSetup onStatus={setSetupNeeded} openRequest={setupRequest} />
@@ -265,60 +266,61 @@ export default function HomePage() {
             marginBottom: '32px'
           }}>
             {/* 项目列表标题区域 */}
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'baseline',
-              marginTop: '56px',
-              marginBottom: '22px'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: '12px' }}>
+            <div className="ac-home-projects-head">
+              <div className="ac-home-projects-title">
                 <Title
                   level={2}
                   style={{ margin: 0, color: 'var(--ac-ink)', fontSize: '16px', fontWeight: 600 }}
                 >{t("我的项目")}</Title>
-                <Text style={{ color: 'var(--ac-muted)', fontSize: '13px' }}>
-                  {filteredProjects.length}
+                <Text className="ac-mono" style={{ color: 'var(--ac-muted)', fontSize: '13px' }}>
+                  {normalizedSearch || statusFilter !== 'all'
+                    ? `${filteredProjects.length} / ${visibleProjects.length}`
+                    : filteredProjects.length}
                 </Text>
               </div>
-              
-              {/* 状态筛选移到右侧 */}
-              <div style={{ 
-                display: 'flex', 
-                alignItems: 'center'
-              }}>
-                <Select
-                  placeholder={t("全部状态")}
-                  value={statusFilter}
-                  onChange={setStatusFilter}
-                  variant="borderless"
-                  style={{ minWidth: '120px', fontSize: '13px' }}
-                  suffixIcon={<span style={{ color: 'var(--ac-muted)', fontSize: '10px' }}>⌄</span>}
-                  allowClear
-                >
-                  <Option value="all">{t("全部状态")}</Option>
-                  <Option value="completed">{t("已完成")}</Option>
-                  <Option value="processing">{t("处理中")}</Option>
-                  <Option value="error">{t("处理失败")}</Option>
-                </Select>
-              </div>
+
+              {visibleProjects.length > 0 && (
+                <div className="ac-home-toolbar">
+                  <input
+                    className="ac-input ac-home-search"
+                    type="search"
+                    aria-label={t('projects.search_placeholder')}
+                    placeholder={t('projects.search_placeholder')}
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                  />
+                  <Segmented
+                    size="sm"
+                    ariaLabel={t("全部状态")}
+                    value={statusFilter}
+                    onChange={setStatusFilter}
+                    options={[
+                      { value: 'all', label: t("全部状态") },
+                      { value: 'completed', label: t("已完成") },
+                      { value: 'processing', label: t("处理中") },
+                      { value: 'error', label: t("处理失败") },
+                    ]}
+                  />
+                </div>
+              )}
             </div>
 
             {/* 项目列表内容 */}
              <div>
                {loading ? (
-                 <div style={{
-                   textAlign: 'center',
-                   padding: '72px 0',
-                   background: 'var(--ac-card)',
-                   borderRadius: '16px',
-                   border: '1px solid var(--ac-line)'
-                 }}>
-                   <Spin size="large" />
-                   <div style={{ marginTop: '18px', color: 'var(--ac-muted)', fontSize: '14px' }}>{t("正在加载项目列表…")}</div>
+                 <div className="ac-projects-grid" aria-busy="true" aria-label={t("正在加载项目列表…")}>
+                   {[0, 1, 2].map(idx => (
+                     <div key={idx} className="ac-skeleton-card" aria-hidden="true">
+                       <div className="ac-skeleton-thumb" />
+                       <div className="ac-skeleton-body">
+                         <div className="ac-skeleton-line ac-skeleton-line--title" />
+                         <div className="ac-skeleton-line ac-skeleton-line--meta" />
+                       </div>
+                     </div>
+                   ))}
                  </div>
                ) : filteredProjects.length === 0 ? (
-                 projects.length === 0 ? (
+                 visibleProjects.length === 0 ? (
                    /* 空态按 DESIGN.md：一句话 + 一件可做的事。示例项目不需要 Key，先看效果再导入自己的视频。 */
                    <div className="ac-empty">
                      <b>{t("还没有项目")}</b>
@@ -328,15 +330,18 @@ export default function HomePage() {
                      </div>
                    </div>
                  ) : (
-                   <div className="ac-empty"><b>{t("没有找到匹配的项目")}</b></div>
+                   <div className="ac-empty">
+                     <b>{t("没有找到匹配的项目")}</b>
+                     <span>{t('projects.empty_filtered_hint')}</span>
+                     <div style={{ marginTop: 14 }}>
+                       <Btn size="sm" onClick={() => { setSearchQuery(''); setStatusFilter('all') }}>
+                         {t('projects.reset_filters')}
+                       </Btn>
+                     </div>
+                   </div>
                  )
                ) : (
-                 <div style={{
-                   display: 'grid',
-                   gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
-                   gap: '24px',
-                   justifyContent: 'start'
-                 }}>
+                 <div className="ac-projects-grid">
                    {filteredProjects.map((project: Project) => (
                      <div key={project.id} style={{ position: 'relative', zIndex: 1 }}>
                        <ProjectCard 

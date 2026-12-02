@@ -25,6 +25,7 @@ import { Btn, Icon, Row, Section, Segmented } from '../ui'
 import FlagOverrides, { flagOverridesVisible } from '../features/settings/FlagOverrides'
 import ObsSettings from '../features/settings/ObsSettings'
 import ImportPreferenceSettings from '../features/settings/ImportPreferenceSettings'
+import VoiceDubbingSettings from '../features/settings/VoiceDubbingSettings'
 
 type SectionKey = 'ai' | 'publish' | 'app' | 'feedback'
 const NAV: Array<{ key: SectionKey; label: string }> = [
@@ -41,6 +42,7 @@ const SECTION_ALIASES: Record<string, { section: SectionKey; anchor?: string }> 
   speech: { section: 'ai', anchor: 'ai-defaults-transcription' },
   cover: { section: 'ai', anchor: 'ai-defaults-cover' },
   diagnostics: { section: 'app', anchor: 'diagnostics-settings' },
+  voice: { section: 'app', anchor: 'voice-dubbing-settings' },
 }
 
 // Calm Premium settings — left nav + setting rows (see DESIGN.md → App Layer)
@@ -355,6 +357,7 @@ const AppSection: React.FC<{ analyticsOn: boolean; onAnalyticsChange: (on: boole
         </div>
       </div>
       <div style={{ marginTop: 'var(--ac-space-3xl)' }}>
+        <VoiceDubbingSettings />
         {desktop && <ObsSettings />}
         <ImportPreferenceSettings />
         {flagOverridesVisible() && <FlagOverrides />}

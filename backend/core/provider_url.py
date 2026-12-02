@@ -40,7 +40,7 @@ _VERSIONED_PATH = re.compile(
 
 _SCHEME = re.compile(r'^([a-zA-Z][a-zA-Z+\-.]*)://')
 _IPV4 = re.compile(r'^(\d+)\.(\d+)\.(\d+)\.(\d+)$')
-_LOCAL_NAMES = frozenset({'localhost', '0.0.0.0', 'host.docker.internal', '::1'})
+_LOCAL_NAMES = frozenset({'localhost', '0.0.0.0', 'host.docker.internal', 'ollama', 'autoclip-ollama', '::1'})
 _CHAT_SUFFIXES = ('/chat/completions', '/completions')
 
 
