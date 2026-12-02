@@ -52,5 +52,5 @@ def test_colab_notebook_and_scripts_are_valid():
     assert 'setup_colab.sh' in code_sources
     assert 'start_colab.sh' in code_sources
     assert 'sqlite_drive_sync.py' in code_sources
-    assert 'github.com/ThanhPham99/autoclip.git' in code_sources
+    assert 'github.com/ThanhPham99/autoclip-1.git' in code_sources
     assert 'NGROK_AUTHTOKEN = ""' in code_sources  # Never hardcode secrets or tokens

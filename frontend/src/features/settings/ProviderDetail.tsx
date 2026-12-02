@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { message } from 'antd'
 import type { Connection, ModelEntry } from './modelSettingsApi'
 import { t } from '../../i18n'

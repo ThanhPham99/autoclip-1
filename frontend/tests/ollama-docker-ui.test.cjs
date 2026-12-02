@@ -18,6 +18,7 @@ test('LocalRecommendPull and ProviderDetail support in-app Docker Ollama model m
   assert.match(pullComp, /confirmDelete/)
   assert.match(pullComp, /data-testid="local-recommend-pull"/)
   assert.match(pullComp, /data-testid="ollama-pull-progress"/)
+  assert.match(detail, /import .*useState.*from 'react'/)
   assert.match(detail, /import LocalRecommendPull from '\.\/LocalRecommendPull'/)
   assert.match(detail, /preset\.id === 'ollama'/)
   assert.match(detail, /ollama\.model_activated/)
